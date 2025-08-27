@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Classroom Manager — full</title>
+<style>
+  /* --- base (keeps your original look but slightly polished) --- */
+  body {margin:0;font-family:Arial,Helvetica,sans-serif;display:flex;height:100vh;background:#ecf0f1;color:#233;}
+  .sidebar {width:240px;background:#2c3e50;color:white;padding:20px;display:flex;flex-direction:column;overflow-y:auto;}
+  .sidebar h2 {text-align:center;margin-bottom:20px;}
+  .sidebar button {background:#34495e;border:none;padding:12px;margin:6px 0;color:white;font-size:16px;border-radius:8px;cursor:pointer;text-align:left;transition:0.18s;}
+  .sidebar button:hover {background:#1abc9c;}
+  .main {flex:1;padding:20px;overflow-y:auto;}
+  h3 {margin-top:0;}
+  .class-card {background:#3498db;color:white;padding:20px;margin:10px;border-radius:12px;cursor:pointer;display:inline-block;width:180px;text-align:center;box-shadow:0 4px 6px rgba(0,0,0,0.2);transition:0.3s;font-weight:bold;}
+  .class-card:hover {background:#2980b9;transform:scale(1.05);}
+
+  table {width:100%;border-collapse: collapse;margin-top:10px;background:white;border-radius:8px;overflow:hidden;}
+  th, td {border-bottom:1px solid #eee;padding:10px;text-align:left;}
+  th {background:#34495e;color:white;font-weight:600;}
+  textarea,input,select {padding:8px;margin:6px 0;width:95%;border-radius:6px;border:1px solid #ccd;}
+  button.small {padding:6px 10px;font-size:13px;margin:2px;border-radius:6px;}
+  .toolbar {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0;}
+  .btn {background:#3498db;color:white;border:none;padding:10px 12px;border-radius:8px;cursor:pointer;}
+  .btn.ghost {background:#fff;border:1px solid #ccd;color:#34495e;}
+  .btn.warn {background:#f39c12;color:white;}
+  .btn.danger {background:#e74c3c;color:white;}
+  .dropzone {border:2px dashed #3498db;border-radius:8px;padding:14px;text-align:center;margin:8px 0;background:#f7fbff;color:#236;}
+  .card {background:white;border-radius:10px;padding:12px;box-shadow:0 4px 12px rgba(0,0,0,0.06);margin-bottom:12px;}
+  .resource-item,.assignment-item {background:#f8fff8;border-radius:8px;padding:8px;margin:8px 0;display:flex;justify-content:space-between;align-items:center;border:1px solid #e6f4ea;}
+  .muted{color:#7a8892;font-size:13px;}
+  /* calendar grid */
+  .cal-controls{display:flex;align-items:center;justify-content:space-between;margin:8px 0;}
+  .calendar {display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:10px;}
+  .cal-head {text-align:center;font-weight:700;color:#5a6a76;padding:6px 4px;}
+  .day {background:white;padding:8px;border-radius:8px;min-height:100px;position:relative;box-shadow:0 2px 8px rgba(0,0,0,0.04);cursor:pointer}
+  .day.today {outline:3px solid #fde68a}
+  .day .daynum{font-weight:700;margin-bottom:6px}
+  .note {background:#eaf2ff;border-left:3px solid #3498db;padding:6px;border-radius:6px;margin-top:6px;font-size:13px;display:flex;justify-content:space-between;align-items:center;}
+  .note small{color:#5a6a76;margin-left:8px;font-size:12px}
+  /* modal */
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,0.35);display:none;z-index:30}
+  .modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:40;background:white;padding:14px;border-radius:10px;min-width:320px;box-shadow:0 14px 40px rgba(0,0,0,0.25);display:none}
+  .modal h4{margin:0 0 8px}
+  .tiny{font-size:12px;color:#5a6a76}
+  .flex{display:flex;gap:8px;align-items:center}
+  .right{margin-left:auto}
+</style>
+</head>
+<body>
+
+<div class="sidebar">
+  <h2>My Classes</h2>
+  <button onclick="showHome()">🏠 Home</button>
+  <div id="classMenu"></div>
+</div>
+
+<div class="main" id="mainContent"></div>
+
+<!-- overlay + modal for calendar notes -->
+<div class="overlay" id="overlay" onclick="closeModal()"></div>
+<div class="modal" id="modal">
+  <h4 id="modalTitle">Notes</h4>
+  <div id="modalBody"></div>
+  <div style="margin-top:10px;display:flex;gap:8px;">
+    <input id="modalTime" type="time" style="flex:0 0 120px"/>
+    <input id="modalNote" type="text" placeholder="New note..." style="flex:1"/>
+    <button class="btn" onclick="addModalNote()">Add</button>
+    <button class="btn ghost" onclick="closeModal()">Close</button>
+  </div>
+</div>
+
+<script>
+/* -------------------------
+   Data model
+   ------------------------- */
+let classes = []; // array of {name, announcements[], people[], resources: [ {name,files:[] } ], assignments: [ {title,due,attachments:[]} ], calendar: { "YYYY-M-D": [{time,text}] } }
+let currentClassIndex = null;
+let currentMonth = new Date().getMonth();
+let currentYear  = new Date().getFullYear();
+let modalDateKey = null;
+
+/* -------------------------
+   Initialization: Home
+   ------------------------- */
+function showHome(){
+  currentClassIndex = null;
+  const main = document.getElementById('mainContent');
+  main.innerHTML = `
+    <h3>Classes</h3>
+    <div class="toolbar">
+      <input id="newClassName" placeholder="New class name" style="padding:8px;border-radius:6px;border:1px solid #ccd" />
+      <button class="btn" onclick="createClass()">➕ Create Class</button>
+    </div>
+    <div id="classesDiv" style="display:flex;flex-wrap:wrap;"></div>
+  `;
+  renderClasses();
+  document.getElementById('classMenu').innerHTML = '';
+}
+
+function renderClasses(){
+  const div = document.getElementById('classesDiv');
+  div.innerHTML = '';
+  classes.forEach((c,i)=>{
+    const card = document.createElement('div');
+    card.className = 'class-card';
+    card.innerHTML = `<div style="font-size:16px">${c.name}</div><div class="muted" style="font-size:13px;margin-top:6px">${c.people.length} students • ${c.resources.length} folders</div>`;
+    card.onclick = ()=> openClass(i);
+    div.appendChild(card);
+  });
+}
+
+function createClass(){
+  const name = document.getElementById('newClassName').value.trim();
+  if(!name) return alert('Please enter a class name.');
+  classes.push({ name, announcements:[], people:[], resources:[], assignments:[], calendar:{} });
+  document.getElementById('newClassName').value='';
+  renderClasses();
+  renderSidebar(); 
+}
+
+/* -------------------------
+   Sidebar per-class tabs
+   ------------------------- */
+function renderSidebar(){
+  const menu = document.getElementById('classMenu');
+  menu.innerHTML = '';
+  classes.forEach((c,i)=>{
+    const wrapper = document.createElement('div');
+    const btn = document.createElement('button');
+    btn.textContent = c.name;
+    btn.onclick = ()=> toggleSub(i);
+    const submenu = document.createElement('div');
+    submenu.style.display='none';
+    submenu.style.marginLeft='8px';
+    submenu.innerHTML = `
+      <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showAnnouncements(${i})">📢 Announcements</button>
+      <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showPeople(${i})">👥 People</button>
+      <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showResources(${i})">📂 Resources</button>
+      <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showAssignments(${i})">📝 Assignments</button>
+      <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showCalendar(${i})">📅 Calendar</button>
+    `;
+    wrapper.appendChild(btn);
+    wrapper.appendChild(submenu);
+    menu.appendChild(wrapper);
+  });
+}
+function toggleSub(index){
+  const menu = document.getElementById('classMenu');
+  const wrapper = menu.children[index];
+  const submenu = wrapper.querySelector('div');
+  submenu.style.display = submenu.style.display==='flex'?'none':'flex';
+  submenu.style.flexDirection='column';
+}
+
+/* -------------------------
+   Open a class overview (top banner) and fill sidebar
+   ------------------------- */
+function openClass(i){
+  currentClassIndex = i;
+  renderSidebar();
+  showAnnouncements(i);
+}
+
+/* -------------------------
+   Announcements (unchanged)
+   ------------------------- */
+function showAnnouncements(i){
+  currentClassIndex = i;
+  const cls = classes[i];
+  const main = document.getElementById('mainContent');
+  main.innerHTML = `
+    <h3>${cls.name} - Announcements</h3>
+    <div class="card">
+      <textarea id="announcementText" placeholder="Write announcement here"></textarea>
+      <div class="toolbar">
+        <button class="btn" onclick="addAnnouncement()">Add</button>
+        <button class="btn danger" onclick="if(confirm('Delete all announcements?')){ classes[currentClassIndex].announcements=[]; showAnnouncements(${i}) }">Remove All</button>
+      </div>
+    </div>
+    <div id="announcementList"></div>
+  `;
+  renderAnnouncements();
+}
+function addAnnouncement(){
+  const txt = document.getElementById('announcementText').value.trim();
+  if(!txt) return;
+  classes[currentClassIndex].announcements.unshift({text:txt,date:(new Date()).toLocaleString()});
+  document.getElementById('announcementText').value='';
+  renderAnnouncements();
+}
+function renderAnnouncements(){
+  const list = document.getElementById('announcementList');
+  list.innerHTML='';
+  classes[currentClassIndex].announcements.forEach((a,idx)=>{
+    const el = document.createElement('div');
+    el.className='announcement-item';
+    el.innerHTML = `${a.text} <div class="tiny muted">[${a.date}]</div>
+      <div class="flex right">
+        <button class="small" onclick="editAnnouncement(${idx})">Edit</button>
+        <button class="small" onclick="deleteAnnouncement(${idx})">Delete</button>
+      </div>`;
+    list.appendChild(el);
+  });
+}
+function editAnnouncement(idx){
+  const a = classes[currentClassIndex].announcements[idx];
+  const nt = prompt('Edit Announcement:', a.text);
+  if(nt!==null){ a.text = nt; renderAnnouncements(); }
+}
+function deleteAnnouncement(idx){ classes[currentClassIndex].announcements.splice(idx,1); renderAnnouncements(); }
+
+/* -------------------------
+   People (same as before but nicer)
+   ------------------------- */
+function showPeople(i){
+  currentClassIndex = i;
+  const cls = classes[i];
+  const main = document.getElementById('mainContent');
+  main.innerHTML = `
+    <h3>${cls.name} - People</h3>
+    <div class="card">
+      <textarea id="studentNames" placeholder="Enter names separated by commas"></textarea>
+      <div class="toolbar">
+        <button class="btn" onclick="addStudents()">Add Students</button>
+        <button class="btn ghost" onclick="exportCSV()">Export CSV</button>
+        <input id="importCSV" type="file" style="display:inline-block"/>
+        <button class="btn" onclick="importCSV()">Import CSV</button>
+        <button class="btn danger" onclick="if(confirm('Remove all students?')){ classes[currentClassIndex].people=[]; showPeople(${i}) }">Remove All</button>
+      </div>
+    </div>
+    <div class="card">
+      <table><thead><tr>
+        <th>Name</th><th>Gender</th><th>Skills</th><th>Knowledge</th><th>Participation</th><th>HW1</th><th>HW2</th><th>Actions</th>
+      </tr></thead><tbody id="peopleTable"></tbody></table>
+    </div>
+  `;
+  renderPeople();
+}
+function addStudents(){
+  const names = (document.getElementById('studentNames').value||'').split(',').map(s=>s.trim()).filter(Boolean);
+  names.forEach(n=> classes[currentClassIndex].people.push({ name:n, gender:'M', skills:'', knowledge:'', participation:'', hw1:'', hw2:'' }));
+  document.getElementById('studentNames').value='';
+  renderPeople();
+}
+function renderPeople(){
+  const tbody = document.getElementById('peopleTable'); tbody.innerHTML='';
+  const grades = ["","A+","A","A-","B+","B","B-","C+","C","C-","D+","D","D-","E"];
+  classes[currentClassIndex].people.forEach((p,idx)=>{
+    const row = document.createElement('tr');
+    row.innerHTML = `<td><input value="${p.name||''}" onchange="classes[currentClassIndex].people[${idx}].name=this.value"/></td>
+      <td><select onchange="classes[currentClassIndex].people[${idx}].gender=this.value"><option ${p.gender==='M'?'selected':''}>M</option><option ${p.gender==='F'?'selected':''}>F</option></select></td>
+      ${['skills','knowledge','participation','hw1','hw2'].map(k=>(`<td><select onchange="classes[currentClassIndex].people[${idx}]['${k}']=this.value">${grades.map(g=>`<option ${p[k]===g?'selected':''}>${g}</option>`).join('')}</select></td>`)).join('')}
+      <td><button class="small" onclick="classes[currentClassIndex].people.splice(${idx},1); renderPeople()">Delete</button></td>`;
+    tbody.appendChild(row);
+  });
+}
+function exportCSV(){
+  const people = classes[currentClassIndex].people;
+  let csv = "Name,Gender,Skills,Knowledge,Participation,HW1,HW2\n";
+  people.forEach(p=> csv += `${p.name||''},${p.gender||''},${p.skills||''},${p.knowledge||''},${p.participation||''},${p.hw1||''},${p.hw2||''}\n`);
+  const blob = new Blob([csv],{type:'text/csv'}); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download='students.csv'; a.click();
+}
+function importCSV(){
+  const f = document.getElementById('importCSV').files[0]; if(!f) return alert('Choose a CSV');
+  const r = new FileReader();
+  r.onload = e => {
+    const lines = e.target.result.split(/\r?\n/).filter(Boolean); lines.slice(1).forEach(line=>{
+      const cols = line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(c=>c.replace(/^"|"$/g,'').replace(/""/g,'"'));
+      if(!cols[0]) return;
+      classes[currentClassIndex].people.push({name:cols[0],gender:cols[1]||'M',skills:cols[2]||'',knowledge:cols[3]||'',participation:cols[4]||'',hw1:cols[5]||'',hw2:cols[6]||''});
+    });
+    renderPeople();
+  };
+  r.readAsText(f);
+}
+
+/* -------------------------
+   RESOURCES: folders + files
+   - create folder
+   - upload file (click or drag)
+   - open/view (object URL)
+   - rename
+   - replace
+   - delete file
+   - clear folder
+   - delete folder
+   - delete all folders
+   ------------------------- */
+function showResources(i){
+  currentClassIndex = i;
+  const main = document.getElementById('mainContent');
+  main.innerHTML = `
+    <h3>${classes[i].name} - Resources</h3>
+    <div class="card">
+      <div class="flex">
+        <input id="newFolder" placeholder="New folder name" />
+        <button class="btn" onclick="createFolder()">Create Folder</button>
+        <button class="btn danger" onclick="if(confirm('Delete all resource folders?')){ classes[currentClassIndex].resources=[]; showResources(${i}) }">Delete All</button>
+      </div>
+    </div>
+    <div id="folderArea"></div>
+  `;
+  renderFolders();
+}
+
+function createFolder(){
+  const name = (document.getElementById('newFolder').value||'').trim();
+  if(!name) return alert('Folder name required');
+  classes[currentClassIndex].resources.push({name, files:[]});
+  document.getElementById('newFolder').value='';
+  renderFolders();
+}
+function renderFolders(){
+  const area = document.getElementById('folderArea'); area.innerHTML='';
+  const folders = classes[currentClassIndex].resources;
+  if(!folders.length) { area.innerHTML = `<div class="muted">No folders yet</div>`; return; }
+  folders.forEach((folder, fidx)=>{
+    const card = document.createElement('div'); card.className='card';
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div><strong>📁 ${folder.name}</strong><div class="muted tiny">${folder.files.length} files</div></div>
+        <div class="flex">
+          <button class="btn ghost" onclick="renameFolder(${fidx})">Rename</button>
+          <button class="btn" onclick="clearFolder(${fidx})">Clear</button>
+          <button class="btn danger" onclick="deleteFolder(${fidx})">Delete</button>
+        </div>
+      </div>
+      <div style="margin-top:10px">
+        <div id="drop-${fidx}" class="dropzone">Drag files here or click to upload</div>
+        <div id="files-${fidx}" style="margin-top:8px"></div>
+      </div>
+    `;
+    area.appendChild(card);
+
+    const dz = document.getElementById(`drop-${fidx}`);
+    initDropzone(dz, files => {
+      files.forEach(file=>{
+        folder.files.push({name:file.name, url:URL.createObjectURL(file), size:file.size, type:file.type, date:(new Date()).toLocaleString()});
+      });
+      renderFiles(fidx);
+    });
+    renderFiles(fidx);
+  });
+}
+function renderFiles(fidx){
+  const container = document.getElementById(`files-${fidx}`);
+  container.innerHTML = '';
+  const folder = classes[currentClassIndex].resources[fidx];
+  if(!folder.files.length) return container.innerHTML = `<div class="muted">No files</div>`;
+  folder.files.forEach((file, idx)=>{
+    const el = document.createElement('div'); el.className='resource-item';
+    el.innerHTML = `<div>
+        <a href="${file.url}" target="_blank">${file.name}</a>
+        <div class="muted tiny">${file.type||'file'} • ${(file.size/1024).toFixed(1)} KB • ${file.date}</div>
+      </div>
+      <div class="flex">
+        <button class="btn ghost" onclick="renameResource(${fidx},${idx})">Rename</button>
+        <button class="btn" onclick="replaceResource(${fidx},${idx})">Replace</button>
+        <a class="btn ghost" href="${file.url}" download="${file.name}">Download</a>
+        <button class="btn danger" onclick="deleteResource(${fidx},${idx})">Delete</button>
+      </div>`;
+    container.appendChild(el);
+  });
+}
+function renameFolder(fidx){
+  const n = prompt('Rename folder:', classes[currentClassIndex].resources[fidx].name);
+  if(n!==null && n.trim()){ classes[currentClassIndex].resources[fidx].name = n.trim(); renderFolders(); }
+}
+function deleteFolder(fidx){
+  if(!confirm('Delete folder and all files?')) return;
+  // revoke object URLs
+  classes[currentClassIndex].resources[fidx].files.forEach(f=>{ try{ URL.revokeObjectURL(f.url) }catch(_){} });
+  classes[currentClassIndex].resources.splice(fidx,1);
+  renderFolders();
+}
+function clearFolder(fidx){
+  if(!confirm('Remove all files in this folder?')) return;
+  classes[currentClassIndex].resources[fidx].files.forEach(f=>{ try{ URL.revokeObjectURL(f.url) }catch(_){} });
+  classes[currentClassIndex].resources[fidx].files = [];
+  renderFiles(fidx);
+}
+function renameResource(fidx, idx){
+  const f = classes[currentClassIndex].resources[fidx].files[idx];
+  const nn = prompt('Rename file:', f.name);
+  if(nn!==null && nn.trim()){ f.name = nn.trim(); renderFiles(fidx); }
+}
+function replaceResource(fidx, idx){
+  const input = document.createElement('input'); input.type='file';
+  input.onchange = e => {
+    const file = e.target.files[0]; if(!file) return;
+    const rec = classes[currentClassIndex].resources[fidx].files[idx];
+    try{ if(rec.url) URL.revokeObjectURL(rec.url) }catch(_){}
+    rec.name = file.name; rec.url = URL.createObjectURL(file); rec.type = file.type; rec.size = file.size; rec.date = (new Date()).toLocaleString();
+    renderFiles(fidx);
+  };
+  input.click();
+}
+function deleteResource(fidx, idx){
+  const rec = classes[currentClassIndex].resources[fidx].files[idx];
+  try{ if(rec.url) URL.revokeObjectURL(rec.url) }catch(_){}
+  classes[currentClassIndex].resources[fidx].files.splice(idx,1);
+  renderFiles(fidx);
+}
+
+/* -------------------------
+   ASSIGNMENTS: create + attachments
+   - create assignment entry (title + due)
+   - attach files via drop area / click
+   - open, rename, replace, download, delete attachments
+   - edit assignment title/due
+   - delete assignment / remove all
+   ------------------------- */
+function showAssignments(i){
+  currentClassIndex = i;
+  const main = document.getElementById('mainContent');
+  main.innerHTML = `
+    <h3>${classes[i].name} - Assignments</h3>
+    <div class="card">
+      <div class="flex">
+        <input id="assTitle" placeholder="Assignment title" />
+        <input id="assDue" type="date"/>
+        <button class="btn" onclick="createAssignment()">Create</button>
+        <button class="btn danger" onclick="if(confirm('Delete all assignments?')){ classes[currentClassIndex].assignments=[]; showAssignments(${i}) }">Remove All</button>
+      </div>
+    </div>
+    <div id="assignArea"></div>
+  `;
+  renderAssignments();
+}
+function createAssignment(){
+  const title = (document.getElementById('assTitle').value||'').trim();
+  const due = document.getElementById('assDue').value || '';
+  if(!title) return alert('Enter a title');
+  classes[currentClassIndex].assignments.push({ title, due, created:(new Date()).toLocaleString(), attachments:[] });
+  document.getElementById('assTitle').value=''; document.getElementById('assDue').value='';
+  renderAssignments();
+}
+function renderAssignments(){
+  const area = document.getElementById('assignArea'); area.innerHTML='';
+  const assigns = classes[currentClassIndex].assignments;
+  if(!assigns.length) return area.innerHTML = `<div class="muted">No assignments yet.</div>`;
+  assigns.forEach((a, idx)=>{
+    const card = document.createElement('div'); card.className='card';
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div><strong>${a.title}</strong><div class="muted tiny">Created ${a.created}${a.due?(' • Due '+a.due):''}</div></div>
+        <div class="flex">
+          <button class="btn ghost" onclick="editAssignment(${idx})">Edit</button>
+          <button class="btn" onclick="clearAttachments(${idx})">Clear Attachments</button>
+          <button class="btn danger" onclick="deleteAssignment(${idx})">Delete</button>
+        </div>
+      </div>
+      <div style="margin-top:10px">
+        <div id="assign-drop-${idx}" class="dropzone">Drag attachments here or click to upload</div>
+        <div id="attach-${idx}" style="margin-top:8px"></div>
+      </div>
+    `;
+    area.appendChild(card);
+    const dz = document.getElementById(`assign-drop-${idx}`);
+    initDropzone(dz, files=>{
+      files.forEach(file=>{
+        a.attachments.push({ name:file.name, url:URL.createObjectURL(file), size:file.size, type:file.type, date:(new Date()).toLocaleString() });
+      });
+      renderAttachments(idx);
+    });
+    renderAttachments(idx);
+  });
+}
+function editAssignment(idx){
+  const a = classes[currentClassIndex].assignments[idx];
+  const nt = prompt('Edit title:', a.title); if(nt===null) return;
+  const nd = prompt('Edit due date (YYYY-MM-DD or empty):', a.due||''); 
+  a.title = nt.trim()||a.title; a.due = (nd||'').trim();
+  renderAssignments();
+}
+function clearAttachments(idx){
+  if(!confirm('Clear all attachments?')) return;
+  classes[currentClassIndex].assignments[idx].attachments.forEach(att=>{ try{ URL.revokeObjectURL(att.url) }catch(_){} });
+  classes[currentClassIndex].assignments[idx].attachments = [];
+  renderAttachments(idx);
+}
+function deleteAssignment(idx){
+  if(!confirm('Delete this assignment?')) return;
+  classes[currentClassIndex].assignments[idx].attachments.forEach(att=>{ try{ URL.revokeObjectURL(att.url) }catch(_){} });
+  classes[currentClassIndex].assignments.splice(idx,1);
+  renderAssignments();
+}
+function renderAttachments(aidx){
+  const cont = document.getElementById(`attach-${aidx}`); cont.innerHTML='';
+  const a = classes[currentClassIndex].assignments[aidx];
+  if(!a.attachments.length) return cont.innerHTML = `<div class="muted">No attachments</div>`;
+  a.attachments.forEach((att,i)=>{
+    const el = document.createElement('div'); el.className='assignment-item';
+    el.innerHTML = `<div>
+        <a href="${att.url}" target="_blank">${att.name}</a>
+        <div class="muted tiny">${att.type||'file'} • ${(att.size/1024).toFixed(1)} KB • ${att.date}</div>
+      </div>
+      <div class="flex">
+        <button class="btn ghost" onclick="renameAttachment(${aidx},${i})">Rename</button>
+        <button class="btn" onclick="replaceAttachment(${aidx},${i})">Replace</button>
+        <a class="btn ghost" href="${att.url}" download="${att.name}">Download</a>
+        <button class="btn danger" onclick="deleteAttachment(${aidx},${i})">Delete</button>
+      </div>`;
+    cont.appendChild(el);
+  });
+}
+function renameAttachment(aidx, i){
+  const att = classes[currentClassIndex].assignments[aidx].attachments[i];
+  const nn = prompt('Rename attachment:', att.name);
+  if(nn!==null && nn.trim()){ att.name = nn.trim(); renderAttachments(aidx); }
+}
+function replaceAttachment(aidx, i){
+  const input = document.createElement('input'); input.type='file';
+  input.onchange = e => {
+    const file = e.target.files[0]; if(!file) return;
+    const att = classes[currentClassIndex].assignments[aidx].attachments[i];
+    try{ if(att.url) URL.revokeObjectURL(att.url) }catch(_){}
+    att.name=file.name; att.url=URL.createObjectURL(file); att.size=file.size; att.type=file.type; att.date=(new Date()).toLocaleString();
+    renderAttachments(aidx);
+  };
+  input.click();
+}
+function deleteAttachment(aidx, i){
+  const att = classes[currentClassIndex].assignments[aidx].attachments[i];
+  try{ if(att.url) URL.revokeObjectURL(att.url) }catch(_){}
+  classes[currentClassIndex].assignments[aidx].attachments.splice(i,1);
+  renderAttachments(aidx);
+}
+
+/* -------------------------
+   CALENDAR: full live month
+   - shows month/year, weekday heads
+   - today highlighted
+   - click day opens modal list (notes with times)
+   - add/edit/delete notes; clear day; clear all
+   ------------------------- */
+function showCalendar(i){
+  currentClassIndex = i;
+  const main = document.getElementById('mainContent');
+  main.innerHTML = `
+    <h3>${classes[i].name} - Calendar</h3>
+    <div class="cal-controls">
+      <div class="flex">
+        <button class="btn" onclick="prevMonth()">◀</button>
+        <div class="muted tiny" style="padding:6px 10px;border-radius:8px;background:white;margin:0 8px" id="monthTitle"></div>
+        <button class="btn" onclick="nextMonth()">▶</button>
+      </div>
+      <div class="flex">
+        <button class="btn warn" onclick="clearAllToday()">Clear Day</button>
+        <button class="btn danger" onclick="clearAllCalendar()">Clear ALL</button>
+      </div>
+    </div>
+    <div class="calendar" id="calendarGrid"></div>
+  `;
+  renderCalendar();
+}
+function renderCalendar(){
+  const grid = document.getElementById('calendarGrid'); grid.innerHTML='';
+  const daysHead = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  daysHead.forEach(d=>{ const el=document.createElement('div'); el.className='cal-head'; el.textContent=d; grid.appendChild(el); });
+  const first = new Date(currentYear, currentMonth, 1).getDay();
+  const total = new Date(currentYear, currentMonth+1,0).getDate();
+  // blank cells
+  for(let i=0;i<first;i++){ grid.appendChild(document.createElement('div')); }
+  for(let d=1; d<=total; d++){
+    const cell = document.createElement('div'); cell.className='day';
+    const dateKey = `${currentYear}-${currentMonth+1}-${d}`;
+    if(!classes[currentClassIndex].calendar[dateKey]) classes[currentClassIndex].calendar[dateKey] = [];
+    // highlight today
+    const now = new Date(); if(now.getFullYear()===currentYear && now.getMonth()===currentMonth && now.getDate()===d) cell.classList.add('today');
+    cell.innerHTML = `<div class="daynum">${d}</div><div id="notes-${d}"></div>`;
+    const notes = classes[currentClassIndex].calendar[dateKey];
+    notes.sort((a,b)=> a.time.localeCompare(b.time));
+    notes.forEach((n, idx)=>{
+      const nDiv = document.createElement('div'); nDiv.className='note';
+      nDiv.innerHTML = `<div><strong>${n.time}</strong> <span class="tiny">${n.text}</span></div>
+        <div class="flex">
+          <button class="small" onclick="editNote('${dateKey}',${idx});event.stopPropagation()">Edit</button>
+          <button class="small" onclick="deleteNote('${dateKey}',${idx});event.stopPropagation()">Delete</button>
+        </div>`;
+      cell.querySelector(`#notes-${d}`).appendChild(nDiv);
+    });
+    cell.onclick = ()=> openModalForDate(dateKey);
+    grid.appendChild(cell);
+  }
+  document.getElementById('monthTitle').textContent = new Date(currentYear,currentMonth,1).toLocaleString(undefined,{month:'long',year:'numeric'});
+}
+function prevMonth(){ currentMonth--; if(currentMonth<0){ currentMonth=11; currentYear--; } renderCalendar(); }
+function nextMonth(){ currentMonth++; if(currentMonth>11){ currentMonth=0; currentYear++; } renderCalendar(); }
+
+function openModalForDate(dateKey){
+  modalDateKey = dateKey;
+  const modal = document.getElementById('modal'), overlay = document.getElementById('overlay');
+  document.getElementById('modalTitle').textContent = `Notes for ${dateKey}`;
+  const body = document.getElementById('modalBody'); body.innerHTML = '';
+  const notes = classes[currentClassIndex].calendar[dateKey] || [];
+  if(!notes.length) { body.innerHTML = '<div class="muted">No notes</div>'; }
+  notes.forEach((n, idx)=>{
+    const div = document.createElement('div'); div.style.display='flex'; div.style.justifyContent='space-between'; div.style.marginBottom='6px';
+    div.innerHTML = `<div><strong>${n.time}</strong> <span class="tiny">${n.text}</span></div>
+      <div class="flex">
+        <button class="small" onclick="editNote('${dateKey}',${idx});">Edit</button>
+        <button class="small" onclick="deleteNote('${dateKey}',${idx});">Delete</button>
+      </div>`;
+    body.appendChild(div);
+  });
+  overlay.style.display='block'; modal.style.display='block';
+  // clear inputs
+  document.getElementById('modalTime').value = ''; document.getElementById('modalNote').value='';
+}
+function closeModal(){ document.getElementById('overlay').style.display='none'; document.getElementById('modal').style.display='none'; modalDateKey=null; }
+function addModalNote(){
+  const time = document.getElementById('modalTime').value || '00:00';
+  const text = (document.getElementById('modalNote').value||'').trim();
+  if(!text) return alert('Enter note text');
+  classes[currentClassIndex].calendar[modalDateKey].push({ time, text });
+  // clear fields
+  document.getElementById('modalTime').value=''; document.getElementById('modalNote').value='';
+  openModalForDate(modalDateKey); renderCalendar();
+}
+function editNote(dateKey, idx){
+  const note = classes[currentClassIndex].calendar[dateKey][idx];
+  const nt = prompt('Edit note text:', note.text);
+  if(nt===null) return;
+  const ntm = prompt('Edit time (HH:MM):', note.time||'00:00');
+  if(ntm===null) return;
+  note.text = nt; note.time = ntm;
+  openModalForDate(dateKey); renderCalendar();
+}
+function deleteNote(dateKey, idx){
+  if(!confirm('Delete note?')) return;
+  classes[currentClassIndex].calendar[dateKey].splice(idx,1);
+  openModalForDate(dateKey); renderCalendar();
+}
+function clearAllToday(){
+  const date = new Date(currentYear, currentMonth, new Date().getDate());
+  const d = date.getDate();
+  const key = `${currentYear}-${currentMonth+1}-${d}`;
+  if(!(key in classes[currentClassIndex].calendar) || !classes[currentClassIndex].calendar[key].length) return alert('No notes today');
+  if(!confirm('Clear all notes for today?')) return;
+  classes[currentClassIndex].calendar[key]=[];
+  renderCalendar();
+}
+function clearAllCalendar(){
+  if(!confirm('Clear ALL calendar notes for this class?')) return;
+  classes[currentClassIndex].calendar = {};
+  renderCalendar();
+}
+
+/* -------------------------
+   Utility: init dropzone for element
+   onFiles(filesArray) will be called
+   ------------------------- */
+function initDropzone(elementOrId, onFiles){
+  const el = (typeof elementOrId==='string')?document.getElementById(elementOrId):elementOrId;
+  el.addEventListener('click', ()=>{
+    const input = document.createElement('input'); input.type='file'; input.multiple=true;
+    input.onchange = e => onFiles([...e.target.files]);
+    input.click();
+  });
+  el.addEventListener('dragover', e=>{ e.preventDefault(); el.style.background='#eef8ff'; });
+  el.addEventListener('dragleave', e=>{ e.preventDefault(); el.style.background=''; });
+  el.addEventListener('drop', e=>{ e.preventDefault(); el.style.background=''; onFiles([...e.dataTransfer.files]); });
+}
+
+/* -------------------------
+   Small helpers for resources/assignments
+   ------------------------- */
+function deleteAllObjectURLs(){
+  // optional: revoke old object URLs if necessary
+}
+
+/* -------------------------
+   Initial render
+   ------------------------- */
+showHome();
+renderSidebar();
+</script>
+</body>
+</html>
+
