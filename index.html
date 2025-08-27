@@ -46,6 +46,10 @@
   .tiny{font-size:12px;color:#5a6a76}
   .flex{display:flex;gap:8px;align-items:center}
   .right{margin-left:auto}
+
+  /* small highlight for delete confirmation (brief) */
+  .delete-highlight { outline: 3px solid #f39c12; animation: flashScale .35s ease; }
+  @keyframes flashScale { 0%{transform:scale(1)} 50%{transform:scale(1.02)} 100%{transform:scale(1)} }
 </style>
 </head>
 <body>
@@ -73,13 +77,32 @@
 
 <script>
 /* -------------------------
-   Data model
+   Persistent storage helpers
    ------------------------- */
-let classes = []; // array of {name, announcements[], people[], resources: [ {name,files:[] } ], assignments: [ {title,due,attachments:[]} ], calendar: { "YYYY-M-D": [{time,text}] } }
+const STORAGE_KEY = 'classroom_manager_v1';
+let classes = []; // array of class objects
 let currentClassIndex = null;
 let currentMonth = new Date().getMonth();
 let currentYear  = new Date().getFullYear();
 let modalDateKey = null;
+
+function saveData(){
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(classes));
+  } catch(e){
+    console.warn('Failed to save data to localStorage', e);
+  }
+}
+function loadData(){
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if(raw) classes = JSON.parse(raw);
+    else classes = [];
+  } catch(e){
+    console.warn('Failed to load data from localStorage', e);
+    classes = [];
+  }
+}
 
 /* -------------------------
    Initialization: Home
@@ -105,7 +128,7 @@ function renderClasses(){
   classes.forEach((c,i)=>{
     const card = document.createElement('div');
     card.className = 'class-card';
-    card.innerHTML = `<div style="font-size:16px">${c.name}</div><div class="muted" style="font-size:13px;margin-top:6px">${c.people.length} students • ${c.resources.length} folders</div>`;
+    card.innerHTML = `<div style="font-size:16px">${c.name}</div><div class="muted" style="font-size:13px;margin-top:6px">${(c.people||[]).length} students • ${(c.resources||[]).length} folders</div>`;
     card.onclick = ()=> openClass(i);
     div.appendChild(card);
   });
@@ -116,21 +139,26 @@ function createClass(){
   if(!name) return alert('Please enter a class name.');
   classes.push({ name, announcements:[], people:[], resources:[], assignments:[], calendar:{} });
   document.getElementById('newClassName').value='';
+  saveData();
   renderClasses();
-  renderSidebar(); 
+  renderSidebar();
 }
 
 /* -------------------------
-   Sidebar per-class tabs
+   Sidebar per-class tabs (now includes Remove Class)
    ------------------------- */
 function renderSidebar(){
   const menu = document.getElementById('classMenu');
   menu.innerHTML = '';
   classes.forEach((c,i)=>{
     const wrapper = document.createElement('div');
+    wrapper.id = `class-wrap-${i}`;
+    wrapper.style.marginBottom = '8px';
     const btn = document.createElement('button');
     btn.textContent = c.name;
     btn.onclick = ()=> toggleSub(i);
+    btn.style.width = '100%';
+    btn.style.textAlign = 'left';
     const submenu = document.createElement('div');
     submenu.style.display='none';
     submenu.style.marginLeft='8px';
@@ -140,6 +168,7 @@ function renderSidebar(){
       <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showResources(${i})">📂 Resources</button>
       <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showAssignments(${i})">📝 Assignments</button>
       <button class="small" style="width:100%;text-align:left" onclick="openClass(${i}); showCalendar(${i})">📅 Calendar</button>
+      <button class="small" style="width:100%;text-align:left;color:white;background:#e74c3c;margin-top:6px" onclick="confirmDeleteClass(${i})">🗑️ Remove Class</button>
     `;
     wrapper.appendChild(btn);
     wrapper.appendChild(submenu);
@@ -149,9 +178,30 @@ function renderSidebar(){
 function toggleSub(index){
   const menu = document.getElementById('classMenu');
   const wrapper = menu.children[index];
+  if(!wrapper) return;
   const submenu = wrapper.querySelector('div');
   submenu.style.display = submenu.style.display==='flex'?'none':'flex';
   submenu.style.flexDirection='column';
+}
+
+function confirmDeleteClass(i){
+  const wrap = document.getElementById(`class-wrap-${i}`);
+  if(wrap) wrap.classList.add('delete-highlight');
+  // small pause so highlight is visible, then confirm
+  setTimeout(()=>{
+    const ok = confirm(`Delete class "${classes[i].name}"? This will remove all data for this class.`);
+    if(ok){
+      // revoke any large data URL object references? (we store dataURLs, no need)
+      classes.splice(i,1);
+      // adjust currentClassIndex if needed
+      if(currentClassIndex === i) currentClassIndex = null;
+      saveData();
+      showHome();
+      renderSidebar();
+    } else {
+      if(wrap) wrap.classList.remove('delete-highlight');
+    }
+  }, 220);
 }
 
 /* -------------------------
@@ -164,7 +214,7 @@ function openClass(i){
 }
 
 /* -------------------------
-   Announcements (unchanged)
+   Announcements
    ------------------------- */
 function showAnnouncements(i){
   currentClassIndex = i;
@@ -176,7 +226,7 @@ function showAnnouncements(i){
       <textarea id="announcementText" placeholder="Write announcement here"></textarea>
       <div class="toolbar">
         <button class="btn" onclick="addAnnouncement()">Add</button>
-        <button class="btn danger" onclick="if(confirm('Delete all announcements?')){ classes[currentClassIndex].announcements=[]; showAnnouncements(${i}) }">Remove All</button>
+        <button class="btn danger" onclick="if(confirm('Delete all announcements?')){ classes[currentClassIndex].announcements=[]; saveData(); showAnnouncements(${i}) }">Remove All</button>
       </div>
     </div>
     <div id="announcementList"></div>
@@ -188,15 +238,16 @@ function addAnnouncement(){
   if(!txt) return;
   classes[currentClassIndex].announcements.unshift({text:txt,date:(new Date()).toLocaleString()});
   document.getElementById('announcementText').value='';
+  saveData();
   renderAnnouncements();
 }
 function renderAnnouncements(){
   const list = document.getElementById('announcementList');
   list.innerHTML='';
-  classes[currentClassIndex].announcements.forEach((a,idx)=>{
+  (classes[currentClassIndex].announcements || []).forEach((a,idx)=>{
     const el = document.createElement('div');
     el.className='announcement-item';
-    el.innerHTML = `${a.text} <div class="tiny muted">[${a.date}]</div>
+    el.innerHTML = `${escapeHtml(a.text)} <div class="tiny muted">[${a.date}]</div>
       <div class="flex right">
         <button class="small" onclick="editAnnouncement(${idx})">Edit</button>
         <button class="small" onclick="deleteAnnouncement(${idx})">Delete</button>
@@ -207,12 +258,12 @@ function renderAnnouncements(){
 function editAnnouncement(idx){
   const a = classes[currentClassIndex].announcements[idx];
   const nt = prompt('Edit Announcement:', a.text);
-  if(nt!==null){ a.text = nt; renderAnnouncements(); }
+  if(nt!==null){ a.text = nt; saveData(); renderAnnouncements(); }
 }
-function deleteAnnouncement(idx){ classes[currentClassIndex].announcements.splice(idx,1); renderAnnouncements(); }
+function deleteAnnouncement(idx){ classes[currentClassIndex].announcements.splice(idx,1); saveData(); renderAnnouncements(); }
 
 /* -------------------------
-   People (same as before but nicer)
+   People
    ------------------------- */
 function showPeople(i){
   currentClassIndex = i;
@@ -227,7 +278,7 @@ function showPeople(i){
         <button class="btn ghost" onclick="exportCSV()">Export CSV</button>
         <input id="importCSV" type="file" style="display:inline-block"/>
         <button class="btn" onclick="importCSV()">Import CSV</button>
-        <button class="btn danger" onclick="if(confirm('Remove all students?')){ classes[currentClassIndex].people=[]; showPeople(${i}) }">Remove All</button>
+        <button class="btn danger" onclick="if(confirm('Remove all students?')){ classes[currentClassIndex].people=[]; saveData(); showPeople(${i}) }">Remove All</button>
       </div>
     </div>
     <div class="card">
@@ -242,35 +293,49 @@ function addStudents(){
   const names = (document.getElementById('studentNames').value||'').split(',').map(s=>s.trim()).filter(Boolean);
   names.forEach(n=> classes[currentClassIndex].people.push({ name:n, gender:'M', skills:'', knowledge:'', participation:'', hw1:'', hw2:'' }));
   document.getElementById('studentNames').value='';
+  saveData();
   renderPeople();
 }
 function renderPeople(){
   const tbody = document.getElementById('peopleTable'); tbody.innerHTML='';
   const grades = ["","A+","A","A-","B+","B","B-","C+","C","C-","D+","D","D-","E"];
-  classes[currentClassIndex].people.forEach((p,idx)=>{
+  (classes[currentClassIndex].people || []).forEach((p,idx)=>{
     const row = document.createElement('tr');
-    row.innerHTML = `<td><input value="${p.name||''}" onchange="classes[currentClassIndex].people[${idx}].name=this.value"/></td>
-      <td><select onchange="classes[currentClassIndex].people[${idx}].gender=this.value"><option ${p.gender==='M'?'selected':''}>M</option><option ${p.gender==='F'?'selected':''}>F</option></select></td>
-      ${['skills','knowledge','participation','hw1','hw2'].map(k=>(`<td><select onchange="classes[currentClassIndex].people[${idx}]['${k}']=this.value">${grades.map(g=>`<option ${p[k]===g?'selected':''}>${g}</option>`).join('')}</select></td>`)).join('')}
-      <td><button class="small" onclick="classes[currentClassIndex].people.splice(${idx},1); renderPeople()">Delete</button></td>`;
+    row.innerHTML = `<td><input value="${escapeHtml(p.name||'')}" onchange="updatePersonField(${idx}, 'name', this.value)"/></td>
+      <td><select onchange="updatePersonField(${idx}, 'gender', this.value)"><option ${p.gender==='M'?'selected':''}>M</option><option ${p.gender==='F'?'selected':''}>F</option></select></td>
+      ${['skills','knowledge','participation','hw1','hw2'].map(k=>(`<td><select onchange="updatePersonField(${idx}, '${k}', this.value)">${grades.map(g=>`<option ${p[k]===g?'selected':''}>${g}</option>`).join('')}</select></td>`)).join('')}
+      <td><button class="small" onclick="deleteStudent(${idx})">Delete</button></td>`;
     tbody.appendChild(row);
   });
+}
+function updatePersonField(idx, field, value){
+  classes[currentClassIndex].people[idx][field] = value;
+  saveData();
+  // don't re-render whole table to avoid resetting focus — update is enough
+}
+function deleteStudent(idx){
+  if(!confirm('Delete this student?')) return;
+  classes[currentClassIndex].people.splice(idx,1);
+  saveData();
+  renderPeople();
 }
 function exportCSV(){
   const people = classes[currentClassIndex].people;
   let csv = "Name,Gender,Skills,Knowledge,Participation,HW1,HW2\n";
-  people.forEach(p=> csv += `${p.name||''},${p.gender||''},${p.skills||''},${p.knowledge||''},${p.participation||''},${p.hw1||''},${p.hw2||''}\n`);
+  people.forEach(p=> csv += `${escapeCsv(p.name||'')},${escapeCsv(p.gender||'')},${escapeCsv(p.skills||'')},${escapeCsv(p.knowledge||'')},${escapeCsv(p.participation||'')},${escapeCsv(p.hw1||'')},${escapeCsv(p.hw2||'')}\n`);
   const blob = new Blob([csv],{type:'text/csv'}); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download='students.csv'; a.click();
 }
 function importCSV(){
   const f = document.getElementById('importCSV').files[0]; if(!f) return alert('Choose a CSV');
   const r = new FileReader();
   r.onload = e => {
-    const lines = e.target.result.split(/\r?\n/).filter(Boolean); lines.slice(1).forEach(line=>{
+    const lines = e.target.result.split(/\r?\n/).filter(Boolean);
+    lines.slice(1).forEach(line=>{
       const cols = line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(c=>c.replace(/^"|"$/g,'').replace(/""/g,'"'));
       if(!cols[0]) return;
       classes[currentClassIndex].people.push({name:cols[0],gender:cols[1]||'M',skills:cols[2]||'',knowledge:cols[3]||'',participation:cols[4]||'',hw1:cols[5]||'',hw2:cols[6]||''});
     });
+    saveData();
     renderPeople();
   };
   r.readAsText(f);
@@ -278,15 +343,6 @@ function importCSV(){
 
 /* -------------------------
    RESOURCES: folders + files
-   - create folder
-   - upload file (click or drag)
-   - open/view (object URL)
-   - rename
-   - replace
-   - delete file
-   - clear folder
-   - delete folder
-   - delete all folders
    ------------------------- */
 function showResources(i){
   currentClassIndex = i;
@@ -297,7 +353,7 @@ function showResources(i){
       <div class="flex">
         <input id="newFolder" placeholder="New folder name" />
         <button class="btn" onclick="createFolder()">Create Folder</button>
-        <button class="btn danger" onclick="if(confirm('Delete all resource folders?')){ classes[currentClassIndex].resources=[]; showResources(${i}) }">Delete All</button>
+        <button class="btn danger" onclick="if(confirm('Delete all resource folders?')){ classes[currentClassIndex].resources=[]; saveData(); showResources(${i}) }">Delete All</button>
       </div>
     </div>
     <div id="folderArea"></div>
@@ -310,17 +366,18 @@ function createFolder(){
   if(!name) return alert('Folder name required');
   classes[currentClassIndex].resources.push({name, files:[]});
   document.getElementById('newFolder').value='';
+  saveData();
   renderFolders();
 }
 function renderFolders(){
   const area = document.getElementById('folderArea'); area.innerHTML='';
-  const folders = classes[currentClassIndex].resources;
+  const folders = classes[currentClassIndex].resources || [];
   if(!folders.length) { area.innerHTML = `<div class="muted">No folders yet</div>`; return; }
   folders.forEach((folder, fidx)=>{
     const card = document.createElement('div'); card.className='card';
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <div><strong>📁 ${folder.name}</strong><div class="muted tiny">${folder.files.length} files</div></div>
+        <div><strong>📁 ${escapeHtml(folder.name)}</strong><div class="muted tiny">${(folder.files||[]).length} files</div></div>
         <div class="flex">
           <button class="btn ghost" onclick="renameFolder(${fidx})">Rename</button>
           <button class="btn" onclick="clearFolder(${fidx})">Clear</button>
@@ -334,12 +391,19 @@ function renderFolders(){
     `;
     area.appendChild(card);
 
+    // init dropzone for this folder (convert files to dataURLs so they persist)
     const dz = document.getElementById(`drop-${fidx}`);
     initDropzone(dz, files => {
+      // files is an array of File objects; read each as DataURL then push
       files.forEach(file=>{
-        folder.files.push({name:file.name, url:URL.createObjectURL(file), size:file.size, type:file.type, date:(new Date()).toLocaleString()});
+        const reader = new FileReader();
+        reader.onload = e => {
+          folder.files.push({name:file.name, url:e.target.result, size:file.size, type:file.type, date:(new Date()).toLocaleString()});
+          saveData();
+          renderFiles(fidx);
+        };
+        reader.readAsDataURL(file);
       });
-      renderFiles(fidx);
     });
     renderFiles(fidx);
   });
@@ -348,17 +412,18 @@ function renderFiles(fidx){
   const container = document.getElementById(`files-${fidx}`);
   container.innerHTML = '';
   const folder = classes[currentClassIndex].resources[fidx];
-  if(!folder.files.length) return container.innerHTML = `<div class="muted">No files</div>`;
+  if(!folder.files || !folder.files.length) return container.innerHTML = `<div class="muted">No files</div>`;
   folder.files.forEach((file, idx)=>{
     const el = document.createElement('div'); el.className='resource-item';
+    // file.url is a dataURL (persisted) or a URL — either works for href
     el.innerHTML = `<div>
-        <a href="${file.url}" target="_blank">${file.name}</a>
+        <a href="${file.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(file.name)}</a>
         <div class="muted tiny">${file.type||'file'} • ${(file.size/1024).toFixed(1)} KB • ${file.date}</div>
       </div>
       <div class="flex">
         <button class="btn ghost" onclick="renameResource(${fidx},${idx})">Rename</button>
         <button class="btn" onclick="replaceResource(${fidx},${idx})">Replace</button>
-        <a class="btn ghost" href="${file.url}" download="${file.name}">Download</a>
+        <a class="btn ghost" href="${file.url}" download="${escapeAttr(file.name)}">Download</a>
         <button class="btn danger" onclick="deleteResource(${fidx},${idx})">Delete</button>
       </div>`;
     container.appendChild(el);
@@ -366,51 +431,49 @@ function renderFiles(fidx){
 }
 function renameFolder(fidx){
   const n = prompt('Rename folder:', classes[currentClassIndex].resources[fidx].name);
-  if(n!==null && n.trim()){ classes[currentClassIndex].resources[fidx].name = n.trim(); renderFolders(); }
+  if(n!==null && n.trim()){ classes[currentClassIndex].resources[fidx].name = n.trim(); saveData(); renderFolders(); }
 }
 function deleteFolder(fidx){
   if(!confirm('Delete folder and all files?')) return;
-  // revoke object URLs
-  classes[currentClassIndex].resources[fidx].files.forEach(f=>{ try{ URL.revokeObjectURL(f.url) }catch(_){} });
+  // dataURLs stored in localStorage do not need revocation
   classes[currentClassIndex].resources.splice(fidx,1);
+  saveData();
   renderFolders();
 }
 function clearFolder(fidx){
   if(!confirm('Remove all files in this folder?')) return;
-  classes[currentClassIndex].resources[fidx].files.forEach(f=>{ try{ URL.revokeObjectURL(f.url) }catch(_){} });
   classes[currentClassIndex].resources[fidx].files = [];
+  saveData();
   renderFiles(fidx);
 }
 function renameResource(fidx, idx){
   const f = classes[currentClassIndex].resources[fidx].files[idx];
   const nn = prompt('Rename file:', f.name);
-  if(nn!==null && nn.trim()){ f.name = nn.trim(); renderFiles(fidx); }
+  if(nn!==null && nn.trim()){ f.name = nn.trim(); saveData(); renderFiles(fidx); }
 }
 function replaceResource(fidx, idx){
   const input = document.createElement('input'); input.type='file';
   input.onchange = e => {
     const file = e.target.files[0]; if(!file) return;
     const rec = classes[currentClassIndex].resources[fidx].files[idx];
-    try{ if(rec.url) URL.revokeObjectURL(rec.url) }catch(_){}
-    rec.name = file.name; rec.url = URL.createObjectURL(file); rec.type = file.type; rec.size = file.size; rec.date = (new Date()).toLocaleString();
-    renderFiles(fidx);
+    const reader = new FileReader();
+    reader.onload = ev => {
+      rec.name = file.name; rec.url = ev.target.result; rec.type = file.type; rec.size = file.size; rec.date = (new Date()).toLocaleString();
+      saveData();
+      renderFiles(fidx);
+    };
+    reader.readAsDataURL(file);
   };
   input.click();
 }
 function deleteResource(fidx, idx){
-  const rec = classes[currentClassIndex].resources[fidx].files[idx];
-  try{ if(rec.url) URL.revokeObjectURL(rec.url) }catch(_){}
   classes[currentClassIndex].resources[fidx].files.splice(idx,1);
+  saveData();
   renderFiles(fidx);
 }
 
 /* -------------------------
    ASSIGNMENTS: create + attachments
-   - create assignment entry (title + due)
-   - attach files via drop area / click
-   - open, rename, replace, download, delete attachments
-   - edit assignment title/due
-   - delete assignment / remove all
    ------------------------- */
 function showAssignments(i){
   currentClassIndex = i;
@@ -422,7 +485,7 @@ function showAssignments(i){
         <input id="assTitle" placeholder="Assignment title" />
         <input id="assDue" type="date"/>
         <button class="btn" onclick="createAssignment()">Create</button>
-        <button class="btn danger" onclick="if(confirm('Delete all assignments?')){ classes[currentClassIndex].assignments=[]; showAssignments(${i}) }">Remove All</button>
+        <button class="btn danger" onclick="if(confirm('Delete all assignments?')){ classes[currentClassIndex].assignments=[]; saveData(); showAssignments(${i}) }">Remove All</button>
       </div>
     </div>
     <div id="assignArea"></div>
@@ -435,17 +498,18 @@ function createAssignment(){
   if(!title) return alert('Enter a title');
   classes[currentClassIndex].assignments.push({ title, due, created:(new Date()).toLocaleString(), attachments:[] });
   document.getElementById('assTitle').value=''; document.getElementById('assDue').value='';
+  saveData();
   renderAssignments();
 }
 function renderAssignments(){
   const area = document.getElementById('assignArea'); area.innerHTML='';
-  const assigns = classes[currentClassIndex].assignments;
+  const assigns = classes[currentClassIndex].assignments || [];
   if(!assigns.length) return area.innerHTML = `<div class="muted">No assignments yet.</div>`;
   assigns.forEach((a, idx)=>{
     const card = document.createElement('div'); card.className='card';
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <div><strong>${a.title}</strong><div class="muted tiny">Created ${a.created}${a.due?(' • Due '+a.due):''}</div></div>
+        <div><strong>${escapeHtml(a.title)}</strong><div class="muted tiny">Created ${a.created}${a.due?(' • Due '+a.due):''}</div></div>
         <div class="flex">
           <button class="btn ghost" onclick="editAssignment(${idx})">Edit</button>
           <button class="btn" onclick="clearAttachments(${idx})">Clear Attachments</button>
@@ -461,9 +525,14 @@ function renderAssignments(){
     const dz = document.getElementById(`assign-drop-${idx}`);
     initDropzone(dz, files=>{
       files.forEach(file=>{
-        a.attachments.push({ name:file.name, url:URL.createObjectURL(file), size:file.size, type:file.type, date:(new Date()).toLocaleString() });
+        const reader = new FileReader();
+        reader.onload = e => {
+          a.attachments.push({ name:file.name, url:e.target.result, size:file.size, type:file.type, date:(new Date()).toLocaleString() });
+          saveData();
+          renderAttachments(idx);
+        };
+        reader.readAsDataURL(file);
       });
-      renderAttachments(idx);
     });
     renderAttachments(idx);
   });
@@ -473,34 +542,35 @@ function editAssignment(idx){
   const nt = prompt('Edit title:', a.title); if(nt===null) return;
   const nd = prompt('Edit due date (YYYY-MM-DD or empty):', a.due||''); 
   a.title = nt.trim()||a.title; a.due = (nd||'').trim();
+  saveData();
   renderAssignments();
 }
 function clearAttachments(idx){
   if(!confirm('Clear all attachments?')) return;
-  classes[currentClassIndex].assignments[idx].attachments.forEach(att=>{ try{ URL.revokeObjectURL(att.url) }catch(_){} });
   classes[currentClassIndex].assignments[idx].attachments = [];
+  saveData();
   renderAttachments(idx);
 }
 function deleteAssignment(idx){
   if(!confirm('Delete this assignment?')) return;
-  classes[currentClassIndex].assignments[idx].attachments.forEach(att=>{ try{ URL.revokeObjectURL(att.url) }catch(_){} });
   classes[currentClassIndex].assignments.splice(idx,1);
+  saveData();
   renderAssignments();
 }
 function renderAttachments(aidx){
   const cont = document.getElementById(`attach-${aidx}`); cont.innerHTML='';
   const a = classes[currentClassIndex].assignments[aidx];
-  if(!a.attachments.length) return cont.innerHTML = `<div class="muted">No attachments</div>`;
+  if(!a.attachments || !a.attachments.length) return cont.innerHTML = `<div class="muted">No attachments</div>`;
   a.attachments.forEach((att,i)=>{
     const el = document.createElement('div'); el.className='assignment-item';
     el.innerHTML = `<div>
-        <a href="${att.url}" target="_blank">${att.name}</a>
+        <a href="${att.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(att.name)}</a>
         <div class="muted tiny">${att.type||'file'} • ${(att.size/1024).toFixed(1)} KB • ${att.date}</div>
       </div>
       <div class="flex">
         <button class="btn ghost" onclick="renameAttachment(${aidx},${i})">Rename</button>
         <button class="btn" onclick="replaceAttachment(${aidx},${i})">Replace</button>
-        <a class="btn ghost" href="${att.url}" download="${att.name}">Download</a>
+        <a class="btn ghost" href="${att.url}" download="${escapeAttr(att.name)}">Download</a>
         <button class="btn danger" onclick="deleteAttachment(${aidx},${i})">Delete</button>
       </div>`;
     cont.appendChild(el);
@@ -509,32 +579,31 @@ function renderAttachments(aidx){
 function renameAttachment(aidx, i){
   const att = classes[currentClassIndex].assignments[aidx].attachments[i];
   const nn = prompt('Rename attachment:', att.name);
-  if(nn!==null && nn.trim()){ att.name = nn.trim(); renderAttachments(aidx); }
+  if(nn!==null && nn.trim()){ att.name = nn.trim(); saveData(); renderAttachments(aidx); }
 }
 function replaceAttachment(aidx, i){
   const input = document.createElement('input'); input.type='file';
   input.onchange = e => {
     const file = e.target.files[0]; if(!file) return;
     const att = classes[currentClassIndex].assignments[aidx].attachments[i];
-    try{ if(att.url) URL.revokeObjectURL(att.url) }catch(_){}
-    att.name=file.name; att.url=URL.createObjectURL(file); att.size=file.size; att.type=file.type; att.date=(new Date()).toLocaleString();
-    renderAttachments(aidx);
+    const reader = new FileReader();
+    reader.onload = ev => {
+      att.name=file.name; att.url=ev.target.result; att.size=file.size; att.type=file.type; att.date=(new Date()).toLocaleString();
+      saveData();
+      renderAttachments(aidx);
+    };
+    reader.readAsDataURL(file);
   };
   input.click();
 }
 function deleteAttachment(aidx, i){
-  const att = classes[currentClassIndex].assignments[aidx].attachments[i];
-  try{ if(att.url) URL.revokeObjectURL(att.url) }catch(_){}
   classes[currentClassIndex].assignments[aidx].attachments.splice(i,1);
+  saveData();
   renderAttachments(aidx);
 }
 
 /* -------------------------
-   CALENDAR: full live month
-   - shows month/year, weekday heads
-   - today highlighted
-   - click day opens modal list (notes with times)
-   - add/edit/delete notes; clear day; clear all
+   CALENDAR: per-class full live month
    ------------------------- */
 function showCalendar(i){
   currentClassIndex = i;
@@ -564,9 +633,13 @@ function renderCalendar(){
   const total = new Date(currentYear, currentMonth+1,0).getDate();
   // blank cells
   for(let i=0;i<first;i++){ grid.appendChild(document.createElement('div')); }
+  // if no current class selected, show muted
+  if(currentClassIndex === null){ for(let d=1; d<=total; d++){ const cell = document.createElement('div'); cell.className='day'; cell.innerHTML = `<div class="daynum">${d}</div>`; grid.appendChild(cell);} document.getElementById('monthTitle').textContent = new Date(currentYear,currentMonth,1).toLocaleString(undefined,{month:'long',year:'numeric'}); return; }
+
   for(let d=1; d<=total; d++){
     const cell = document.createElement('div'); cell.className='day';
     const dateKey = `${currentYear}-${currentMonth+1}-${d}`;
+    if(!classes[currentClassIndex].calendar) classes[currentClassIndex].calendar = {};
     if(!classes[currentClassIndex].calendar[dateKey]) classes[currentClassIndex].calendar[dateKey] = [];
     // highlight today
     const now = new Date(); if(now.getFullYear()===currentYear && now.getMonth()===currentMonth && now.getDate()===d) cell.classList.add('today');
@@ -575,7 +648,7 @@ function renderCalendar(){
     notes.sort((a,b)=> a.time.localeCompare(b.time));
     notes.forEach((n, idx)=>{
       const nDiv = document.createElement('div'); nDiv.className='note';
-      nDiv.innerHTML = `<div><strong>${n.time}</strong> <span class="tiny">${n.text}</span></div>
+      nDiv.innerHTML = `<div><strong>${escapeHtml(n.time)}</strong> <span class="tiny">${escapeHtml(n.text)}</span></div>
         <div class="flex">
           <button class="small" onclick="editNote('${dateKey}',${idx});event.stopPropagation()">Edit</button>
           <button class="small" onclick="deleteNote('${dateKey}',${idx});event.stopPropagation()">Delete</button>
@@ -599,7 +672,7 @@ function openModalForDate(dateKey){
   if(!notes.length) { body.innerHTML = '<div class="muted">No notes</div>'; }
   notes.forEach((n, idx)=>{
     const div = document.createElement('div'); div.style.display='flex'; div.style.justifyContent='space-between'; div.style.marginBottom='6px';
-    div.innerHTML = `<div><strong>${n.time}</strong> <span class="tiny">${n.text}</span></div>
+    div.innerHTML = `<div><strong>${escapeHtml(n.time)}</strong> <span class="tiny">${escapeHtml(n.text)}</span></div>
       <div class="flex">
         <button class="small" onclick="editNote('${dateKey}',${idx});">Edit</button>
         <button class="small" onclick="deleteNote('${dateKey}',${idx});">Delete</button>
@@ -615,7 +688,9 @@ function addModalNote(){
   const time = document.getElementById('modalTime').value || '00:00';
   const text = (document.getElementById('modalNote').value||'').trim();
   if(!text) return alert('Enter note text');
+  if(!classes[currentClassIndex].calendar[modalDateKey]) classes[currentClassIndex].calendar[modalDateKey] = [];
   classes[currentClassIndex].calendar[modalDateKey].push({ time, text });
+  saveData();
   // clear fields
   document.getElementById('modalTime').value=''; document.getElementById('modalNote').value='';
   openModalForDate(modalDateKey); renderCalendar();
@@ -627,11 +702,13 @@ function editNote(dateKey, idx){
   const ntm = prompt('Edit time (HH:MM):', note.time||'00:00');
   if(ntm===null) return;
   note.text = nt; note.time = ntm;
+  saveData();
   openModalForDate(dateKey); renderCalendar();
 }
 function deleteNote(dateKey, idx){
   if(!confirm('Delete note?')) return;
   classes[currentClassIndex].calendar[dateKey].splice(idx,1);
+  saveData();
   openModalForDate(dateKey); renderCalendar();
 }
 function clearAllToday(){
@@ -641,11 +718,13 @@ function clearAllToday(){
   if(!(key in classes[currentClassIndex].calendar) || !classes[currentClassIndex].calendar[key].length) return alert('No notes today');
   if(!confirm('Clear all notes for today?')) return;
   classes[currentClassIndex].calendar[key]=[];
+  saveData();
   renderCalendar();
 }
 function clearAllCalendar(){
   if(!confirm('Clear ALL calendar notes for this class?')) return;
   classes[currentClassIndex].calendar = {};
+  saveData();
   renderCalendar();
 }
 
@@ -655,6 +734,7 @@ function clearAllCalendar(){
    ------------------------- */
 function initDropzone(elementOrId, onFiles){
   const el = (typeof elementOrId==='string')?document.getElementById(elementOrId):elementOrId;
+  if(!el) return;
   el.addEventListener('click', ()=>{
     const input = document.createElement('input'); input.type='file'; input.multiple=true;
     input.onchange = e => onFiles([...e.target.files]);
@@ -666,15 +746,19 @@ function initDropzone(elementOrId, onFiles){
 }
 
 /* -------------------------
-   Small helpers for resources/assignments
+   Small helpers
    ------------------------- */
-function deleteAllObjectURLs(){
-  // optional: revoke old object URLs if necessary
+function escapeHtml(str){
+  if(!str && str !== 0) return '';
+  return String(str).replace(/[&<>"']/g, function(m){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m]; });
 }
+function escapeCsv(s){ if(s==null) return ''; return `"${String(s).replace(/"/g,'""')}"`; }
+function escapeAttr(s){ return String(s).replace(/"/g, '%22'); }
 
 /* -------------------------
-   Initial render
+   Startup: load and render
    ------------------------- */
+loadData();
 showHome();
 renderSidebar();
 </script>
